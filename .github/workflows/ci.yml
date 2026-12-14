@@ -1,0 +1,101 @@
+name: CI
+
+# Runs every control in this repository against the repository itself.
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  schedule:
+    # Weekly, Monday 06:17 UTC, to catch newly published vulnerabilities.
+    - cron: "17 6 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  lint-and-test:
+    name: actionlint and app tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      ACTIONLINT_VERSION: "1.7.12"
+      ACTIONLINT_SHA256: "8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8"
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install actionlint (checksum verified)
+        run: |
+          file="actionlint_${ACTIONLINT_VERSION}_linux_amd64.tar.gz"
+          curl -fsSL --retry 3 -o "$RUNNER_TEMP/$file" \
+            "https://github.com/rhysd/actionlint/releases/download/v${ACTIONLINT_VERSION}/${file}"
+          echo "${ACTIONLINT_SHA256}  $RUNNER_TEMP/$file" | sha256sum --check --strict
+          mkdir -p "$RUNNER_TEMP/bin"
+          tar -xzf "$RUNNER_TEMP/$file" -C "$RUNNER_TEMP/bin" actionlint
+          echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
+
+      - name: Lint workflows
+        run: |
+          actionlint -version
+          actionlint -color
+
+      - name: Set up Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.13"
+
+      - name: Install test dependencies (hash-checked)
+        working-directory: examples/app
+        run: |
+          python -m pip install --disable-pip-version-check --require-hashes -r requirements-dev.txt
+
+      - name: Run example app tests
+        working-directory: examples/app
+        run: python -m pytest -q
+
+  secrets:
+    name: Secrets
+    uses: ./.github/workflows/reusable-secrets.yml
+    permissions:
+      contents: read
+
+  semgrep:
+    name: SAST
+    uses: ./.github/workflows/reusable-semgrep.yml
+    permissions:
+      contents: read
+      security-events: write
+      actions: read
+    with:
+      # Pull requests from forks get a read-only token, so SARIF upload is
+      # only attempted for pushes, schedules and same-repository PRs.
+      upload-sarif: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}
+
+  trivy:
+    name: Trivy
+    uses: ./.github/workflows/reusable-trivy.yml
+    permissions:
+      contents: read
+    with:
+      dockerfile: examples/app/Dockerfile
+      image: local/secure-cicd-template-app:ci
+      # Some base-image OS packages have HIGH findings with no fixed
+      # version published yet. See "Known findings" in README.md.
+      ignore-unfixed: true
+
+  sbom:
+    name: SBOM
+    uses: ./.github/workflows/reusable-sbom.yml
+    permissions:
+      contents: read
+    with:
+      target: "dir:."
+      artifact-name: sbom-repository

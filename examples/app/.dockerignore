@@ -1,0 +1,3 @@
+# Only app.py is copied into the image; exclude everything else from the context.
+*
+!app.py

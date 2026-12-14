@@ -1,0 +1,99 @@
+name: Reusable - SBOM
+
+# Generates a software bill of materials (SBOM) with Syft in SPDX JSON and
+# CycloneDX JSON, uploads both as workflow artifacts, and can scan the SBOM
+# with Trivy for known vulnerabilities.
+
+on:
+  workflow_call:
+    inputs:
+      target:
+        description: Syft source, for example `dir:.` or `registry:ghcr.io/owner/image:tag`.
+        type: string
+        default: "dir:."
+      artifact-name:
+        description: Name of the uploaded artifact.
+        type: string
+        default: sbom
+      scan-sbom:
+        description: Scan the generated SBOM with Trivy.
+        type: boolean
+        default: true
+      fail-on-findings:
+        description: Fail the job when the SBOM scan finds vulnerabilities at or above `severity`.
+        type: boolean
+        default: true
+      severity:
+        description: Comma-separated severities reported by the SBOM scan.
+        type: string
+        default: HIGH,CRITICAL
+
+permissions:
+  contents: read
+
+env:
+  SYFT_VERSION: "1.57.2"
+  SYFT_SHA256: "ad92bd3ec1b94a3df01d4d0aec199afa9c42b72e86da436ff5f837914d32706b"
+  TRIVY_VERSION: "0.77.0"
+  TRIVY_SHA256: "c9504e6ff8184b91e8e7266c84ad8538f76347f1e5488e07cb083855883cd9a6"
+
+jobs:
+  sbom:
+    name: Generate SBOM
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install Syft (checksum verified)
+        run: |
+          file="syft_${SYFT_VERSION}_linux_amd64.tar.gz"
+          curl -fsSL --retry 3 -o "$RUNNER_TEMP/$file" \
+            "https://github.com/anchore/syft/releases/download/v${SYFT_VERSION}/${file}"
+          echo "${SYFT_SHA256}  $RUNNER_TEMP/$file" | sha256sum --check --strict
+          mkdir -p "$RUNNER_TEMP/bin"
+          tar -xzf "$RUNNER_TEMP/$file" -C "$RUNNER_TEMP/bin" syft
+          echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
+
+      - name: Generate SPDX and CycloneDX SBOMs
+        env:
+          TARGET: ${{ inputs.target }}
+        run: |
+          syft version
+          mkdir -p sbom-out
+          syft scan "$TARGET" \
+            --output "spdx-json=sbom-out/sbom.spdx.json" \
+            --output "cyclonedx-json=sbom-out/sbom.cdx.json"
+          ls -l sbom-out
+
+      - name: Upload SBOM artifacts
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ inputs.artifact-name }}
+          path: sbom-out/
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Install Trivy (checksum verified)
+        if: inputs.scan-sbom
+        run: |
+          file="trivy_${TRIVY_VERSION}_Linux-64bit.tar.gz"
+          curl -fsSL --retry 3 -o "$RUNNER_TEMP/$file" \
+            "https://github.com/aquasecurity/trivy/releases/download/v${TRIVY_VERSION}/${file}"
+          echo "${TRIVY_SHA256}  $RUNNER_TEMP/$file" | sha256sum --check --strict
+          tar -xzf "$RUNNER_TEMP/$file" -C "$RUNNER_TEMP/bin" trivy
+
+      - name: Scan SBOM with Trivy
+        if: inputs.scan-sbom
+        env:
+          SEVERITY: ${{ inputs.severity }}
+          FAIL_ON_FINDINGS: ${{ inputs.fail-on-findings }}
+        run: |
+          exit_code=0
+          if [ "$FAIL_ON_FINDINGS" = "true" ]; then
+            exit_code=1
+          fi
+          trivy sbom --severity "$SEVERITY" --exit-code "$exit_code" --no-progress sbom-out/sbom.cdx.json

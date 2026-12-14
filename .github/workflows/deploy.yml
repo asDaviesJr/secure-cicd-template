@@ -1,0 +1,48 @@
+name: Deploy (example)
+
+# Manual example deploy of the example app image to Amazon ECR through
+# GitHub OIDC. Every job is skipped when the repository variable
+# AWS_ROLE_ARN is not set, so this workflow does not fail in forks or in a
+# repository without an AWS account.
+#
+# Repository variables (Settings > Secrets and variables > Actions > Variables):
+#   AWS_ROLE_ARN     required, output `role_arn` from infra/oidc
+#   AWS_REGION       optional, default us-east-1
+#   ECR_REPOSITORY   optional, default secure-cicd-template-app
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: deploy-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  scan-image:
+    name: Scan image before deploy
+    if: vars.AWS_ROLE_ARN != '' && github.ref == 'refs/heads/main'
+    uses: ./.github/workflows/reusable-trivy.yml
+    permissions:
+      contents: read
+    with:
+      dockerfile: examples/app/Dockerfile
+      image: local/secure-cicd-template-app:deploy
+      ignore-unfixed: true
+
+  deploy:
+    name: Deploy to ECR
+    needs: scan-image
+    if: vars.AWS_ROLE_ARN != '' && github.ref == 'refs/heads/main'
+    uses: ./.github/workflows/reusable-aws-oidc-deploy.yml
+    permissions:
+      id-token: write
+      contents: read
+    with:
+      role-arn: ${{ vars.AWS_ROLE_ARN }}
+      aws-region: ${{ vars.AWS_REGION || 'us-east-1' }}
+      ecr-repository: ${{ vars.ECR_REPOSITORY || 'secure-cicd-template-app' }}
+      dockerfile: examples/app/Dockerfile
+      build-context: examples/app

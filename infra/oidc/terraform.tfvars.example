@@ -1,0 +1,9 @@
+# Copy to terraform.tfvars and edit. terraform.tfvars is ignored by git.
+aws_region          = "us-east-1"
+github_owner        = "your-github-user"
+github_repository   = "secure-cicd-template"
+github_branch       = "main"
+ecr_repository_name = "secure-cicd-template-app"
+
+# Set to false if your AWS account already has the GitHub OIDC provider.
+create_oidc_provider = true

@@ -1,0 +1,98 @@
+name: Reusable - AWS OIDC deploy to ECR
+
+# Example deploy that uses GitHub OIDC instead of stored AWS keys.
+# It builds a container image and pushes it to an existing Amazon ECR
+# repository, tagged with the commit SHA.
+#
+# Caller requirements:
+#   The calling job must grant `id-token: write` and `contents: read`.
+#   The IAM role must trust this repository (see infra/oidc).
+#
+# The job does nothing unless `role-arn` is a non-empty string.
+
+on:
+  workflow_call:
+    inputs:
+      role-arn:
+        description: ARN of the IAM role to assume through GitHub OIDC.
+        type: string
+        required: true
+      aws-region:
+        description: AWS region of the ECR repository.
+        type: string
+        default: us-east-1
+      ecr-repository:
+        description: Name of an existing ECR repository.
+        type: string
+        required: true
+      dockerfile:
+        description: Path to the Dockerfile to build.
+        type: string
+        default: examples/app/Dockerfile
+      build-context:
+        description: Docker build context.
+        type: string
+        default: examples/app
+    outputs:
+      image-uri:
+        description: Pushed image URI (repository:tag).
+        value: ${{ jobs.deploy.outputs.image-uri }}
+
+permissions:
+  contents: read
+
+jobs:
+  deploy:
+    name: Build and push to ECR
+    if: inputs.role-arn != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      id-token: write
+      contents: read
+    outputs:
+      image-uri: ${{ steps.push.outputs.image-uri }}
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Get short-lived AWS credentials through OIDC
+        uses: aws-actions/configure-aws-credentials@dc15517bef6b1d2dbba9c6871a971c61ecfbc08e # v6.3.2
+        with:
+          role-to-assume: ${{ inputs.role-arn }}
+          aws-region: ${{ inputs.aws-region }}
+          role-session-name: gha-${{ github.run_id }}-${{ github.run_attempt }}
+          role-duration-seconds: 900
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+
+      - name: Build and push image
+        id: push
+        env:
+          AWS_REGION: ${{ inputs.aws-region }}
+          ECR_REPOSITORY: ${{ inputs.ecr-repository }}
+          DOCKERFILE: ${{ inputs.dockerfile }}
+          BUILD_CONTEXT: ${{ inputs.build-context }}
+        run: |
+          account_id="$(aws sts get-caller-identity --query Account --output text)"
+          registry="${account_id}.dkr.ecr.${AWS_REGION}.amazonaws.com"
+          image_uri="${registry}/${ECR_REPOSITORY}:${GITHUB_SHA}"
+
+          # Tags are immutable in the example ECR repository. If this commit
+          # was already pushed, report it and stop instead of failing.
+          if aws ecr describe-images --repository-name "$ECR_REPOSITORY" \
+               --image-ids "imageTag=${GITHUB_SHA}" >/dev/null 2>&1; then
+            echo "Image ${image_uri} already exists; nothing to push."
+          else
+            aws ecr get-login-password --region "$AWS_REGION" \
+              | docker login --username AWS --password-stdin "$registry"
+            docker buildx build --push \
+              --file "$DOCKERFILE" --tag "$image_uri" "$BUILD_CONTEXT"
+            docker logout "$registry"
+          fi
+
+          echo "image-uri=${image_uri}" >> "$GITHUB_OUTPUT"
+          echo "Image in ECR: \`${image_uri}\`" >> "$GITHUB_STEP_SUMMARY"

@@ -1,0 +1,129 @@
+name: Reusable - Trivy scan
+
+# Trivy filesystem scan (vulnerabilities, secrets, misconfiguration) and an
+# optional container image scan. Fails when a finding at or above the
+# severity threshold is found.
+#
+# Image scan runs when `image` or `dockerfile` is set:
+#   - `dockerfile` set: build the image from that Dockerfile and scan it.
+#     `image` is then used as the local tag (optional).
+#   - only `image` set: scan that image reference (pulled from its registry).
+
+on:
+  workflow_call:
+    inputs:
+      scan-path:
+        description: Path for the filesystem scan.
+        type: string
+        default: "."
+      severity:
+        description: Comma-separated severities that fail the scan.
+        type: string
+        default: HIGH,CRITICAL
+      ignore-unfixed:
+        description: Skip vulnerabilities that have no fixed version yet.
+        type: boolean
+        default: false
+      image:
+        description: Image reference to scan, or the local tag to use when building from `dockerfile`.
+        type: string
+        default: ""
+      dockerfile:
+        description: Path to a Dockerfile to build and scan.
+        type: string
+        default: ""
+      build-context:
+        description: Docker build context. Defaults to the directory that contains `dockerfile`.
+        type: string
+        default: ""
+
+permissions:
+  contents: read
+
+env:
+  TRIVY_VERSION: "0.77.0"
+  TRIVY_SHA256: "c9504e6ff8184b91e8e7266c84ad8538f76347f1e5488e07cb083855883cd9a6"
+
+jobs:
+  filesystem:
+    name: Trivy filesystem scan
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install Trivy (checksum verified)
+        run: |
+          file="trivy_${TRIVY_VERSION}_Linux-64bit.tar.gz"
+          curl -fsSL --retry 3 -o "$RUNNER_TEMP/$file" \
+            "https://github.com/aquasecurity/trivy/releases/download/v${TRIVY_VERSION}/${file}"
+          echo "${TRIVY_SHA256}  $RUNNER_TEMP/$file" | sha256sum --check --strict
+          mkdir -p "$RUNNER_TEMP/bin"
+          tar -xzf "$RUNNER_TEMP/$file" -C "$RUNNER_TEMP/bin" trivy
+          echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
+
+      - name: Scan filesystem
+        env:
+          SCAN_PATH: ${{ inputs.scan-path }}
+          SEVERITY: ${{ inputs.severity }}
+          IGNORE_UNFIXED: ${{ inputs.ignore-unfixed }}
+        run: |
+          trivy --version
+          args=(fs --scanners "vuln,secret,misconfig" --severity "$SEVERITY" --exit-code 1 --no-progress)
+          if [ "$IGNORE_UNFIXED" = "true" ]; then
+            args+=(--ignore-unfixed)
+          fi
+          trivy "${args[@]}" "$SCAN_PATH"
+
+  image:
+    name: Trivy image scan
+    if: inputs.image != '' || inputs.dockerfile != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install Trivy (checksum verified)
+        run: |
+          file="trivy_${TRIVY_VERSION}_Linux-64bit.tar.gz"
+          curl -fsSL --retry 3 -o "$RUNNER_TEMP/$file" \
+            "https://github.com/aquasecurity/trivy/releases/download/v${TRIVY_VERSION}/${file}"
+          echo "${TRIVY_SHA256}  $RUNNER_TEMP/$file" | sha256sum --check --strict
+          mkdir -p "$RUNNER_TEMP/bin"
+          tar -xzf "$RUNNER_TEMP/$file" -C "$RUNNER_TEMP/bin" trivy
+          echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
+
+      - name: Set up Docker Buildx
+        if: inputs.dockerfile != ''
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+
+      - name: Build image from Dockerfile
+        id: build
+        if: inputs.dockerfile != ''
+        env:
+          DOCKERFILE: ${{ inputs.dockerfile }}
+          BUILD_CONTEXT: ${{ inputs.build-context }}
+          IMAGE: ${{ inputs.image }}
+        run: |
+          context="${BUILD_CONTEXT:-$(dirname "$DOCKERFILE")}"
+          tag="${IMAGE:-local/trivy-scan-target:${GITHUB_SHA}}"
+          docker buildx build --load --file "$DOCKERFILE" --tag "$tag" "$context"
+          echo "ref=$tag" >> "$GITHUB_OUTPUT"
+
+      - name: Scan image
+        env:
+          IMAGE_REF: ${{ steps.build.outputs.ref || inputs.image }}
+          SEVERITY: ${{ inputs.severity }}
+          IGNORE_UNFIXED: ${{ inputs.ignore-unfixed }}
+        run: |
+          args=(image --scanners "vuln,secret,misconfig" --severity "$SEVERITY" --exit-code 1 --no-progress)
+          if [ "$IGNORE_UNFIXED" = "true" ]; then
+            args+=(--ignore-unfixed)
+          fi
+          trivy "${args[@]}" "$IMAGE_REF"

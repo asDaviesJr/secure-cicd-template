@@ -1,0 +1,38 @@
+version: 2
+
+# Dependabot keeps pinned versions current. For GitHub Actions it updates the
+# commit SHA and the `# vX.Y.Z` comment together. The cooldown delays updates
+# to newly published releases by a few days, so a compromised release has
+# time to be noticed and pulled before it is proposed here.
+
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 7
+    groups:
+      github-actions:
+        patterns: ["*"]
+
+  - package-ecosystem: pip
+    directory: /examples/app
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 7
+
+  - package-ecosystem: docker
+    directory: /examples/app
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 7
+
+  - package-ecosystem: terraform
+    directory: /infra/oidc
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 7
